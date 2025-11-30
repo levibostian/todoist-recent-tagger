@@ -6,6 +6,7 @@ import type { Task, Label } from "@doist/todoist-api-typescript";
 // Configuration constants
 export const RECENTLY_CREATED_LABEL = "recently created";
 export const RECENTLY_UPDATED_LABEL = "recently updated";
+export const RECENT_THRESHOLD_HOURS = 24; // Tasks are considered recent if created/updated within last 24 hours
 export const PORT = parseInt(Deno.env.get("PORT") || "8000");
 export const CLIENT_SECRET = Deno.env.get("CLIENT_SECRET");
 export const TODOIST_TOKEN = Deno.env.get("TODOIST_TOKEN");
@@ -187,6 +188,71 @@ function isSubtask(task: Task): boolean {
 }
 
 /**
+ * Check if a task was created within the valid date range (recently created)
+ * Note: Webhook payload uses snake_case (added_at) while TypeScript types use camelCase (addedAt)
+ */
+function isTaskRecentlyCreated(task: Task): boolean {
+  const taskData = task as Task & { added_at?: string };
+  const addedAt = task.addedAt || taskData.added_at;
+  
+  if (!addedAt) {
+    console.log(`Task ${task.id} has no addedAt timestamp, cannot determine if recently created`);
+    return false;
+  }
+  
+  const createdDate = new Date(addedAt);
+  const now = new Date();
+  const recentThreshold = new Date(now.getTime() - (RECENT_THRESHOLD_HOURS * 60 * 60 * 1000));
+  
+  return createdDate >= recentThreshold;
+}
+
+/**
+ * Re-add the "recently created" label if it was removed but the task is still within valid date range
+ */
+async function reAddRecentlyCreatedLabelIfNeeded(taskId: string, oldItem: Task | undefined, newItem: Task) {
+  if (!api) {
+    throw new Error("Todoist API client not initialized");
+  }
+
+  // Check if the "recently created" label was removed
+  const oldLabels = oldItem?.labels || [];
+  const newLabels = newItem.labels || [];
+  
+  const hadRecentlyCreatedLabel = oldLabels.includes(RECENTLY_CREATED_LABEL);
+  const hasRecentlyCreatedLabel = newLabels.includes(RECENTLY_CREATED_LABEL);
+  
+  // If the label was not removed, nothing to do
+  if (!hadRecentlyCreatedLabel || hasRecentlyCreatedLabel) {
+    return;
+  }
+  
+  // Label was removed - check if the task is still within the valid date range
+  if (!isTaskRecentlyCreated(newItem)) {
+    console.log(`Task ${taskId} is no longer within the recent creation threshold, not re-adding label`);
+    return;
+  }
+  
+  // Task is still recent, re-add the label
+  try {
+    const { createdLabel } = await ensureLabelsExist();
+    
+    // Get the current task to see existing labels (freshest state)
+    const task = await api.getTask(taskId);
+    const currentLabels = task.labels || [];
+    
+    // Add the created label if it's not already there
+    if (!currentLabels.includes(createdLabel.name)) {
+      const updatedLabels = [...currentLabels, createdLabel.name];
+      await api.updateTask(taskId, { labels: updatedLabels });
+      console.log(`Re-added "${RECENTLY_CREATED_LABEL}" label to task ${taskId}: "${task.content}" (task still within recent creation threshold)`);
+    }
+  } catch (error) {
+    console.error(`Failed to re-add recently created label to task ${taskId}:`, error);
+  }
+}
+
+/**
  * Handle webhook payload
  */
 async function handleWebhook(payload: WebhookPayload) {
@@ -207,6 +273,10 @@ async function handleWebhook(payload: WebhookPayload) {
     case "item:updated": {
       // Check if only trivial fields (like labels) were updated
       const oldItem = payload.event_data_extra?.old_item;
+      
+      // Always check if "recently created" label was removed and re-add it if task is still recent
+      await reAddRecentlyCreatedLabelIfNeeded(payload.event_data.id, oldItem, payload.event_data);
+      
       if (isOnlyTrivialUpdate(oldItem, payload.event_data)) {
         console.log(`Skipping "recently updated" label - only trivial fields updated for task ${payload.event_data.id}`);
         break;
