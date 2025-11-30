@@ -237,16 +237,10 @@ async function reAddRecentlyCreatedLabelIfNeeded(taskId: string, oldItem: Task |
   try {
     const { createdLabel } = await ensureLabelsExist();
     
-    // Get the current task to see existing labels (freshest state)
-    const task = await api.getTask(taskId);
-    const currentLabels = task.labels || [];
-    
-    // Add the created label if it's not already there
-    if (!currentLabels.includes(createdLabel.name)) {
-      const updatedLabels = [...currentLabels, createdLabel.name];
-      await api.updateTask(taskId, { labels: updatedLabels });
-      console.log(`Re-added "${RECENTLY_CREATED_LABEL}" label to task ${taskId}: "${task.content}" (task still within recent creation threshold)`);
-    }
+    // Use the labels from the webhook payload (newLabels) and add the recently-created label
+    const updatedLabels = [...newLabels, createdLabel.name];
+    await api.updateTask(taskId, { labels: updatedLabels });
+    console.log(`Re-added "${RECENTLY_CREATED_LABEL}" label to task ${taskId}: "${newItem.content}" (task still within recent creation threshold)`);
   } catch (error) {
     console.error(`Failed to re-add recently created label to task ${taskId}:`, error);
   }
